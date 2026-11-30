@@ -7,6 +7,12 @@ uvicorn[standard]
 python-multipart
 
 # -------------------------
+# Logging
+#--------------------------
+loguru
+logfire[fastapi]
+
+# -------------------------
 # Configuration & Validation
 # -------------------------
 pydantic
@@ -26,6 +32,7 @@ openai
 langchain
 langchain-openai
 langchain-community
+langchain-core
 
 # -------------------------
 # Vector Database
