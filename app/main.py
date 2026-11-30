@@ -5,7 +5,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import logfire
 
-from app.api.routes import health, document, chat
+from app.api.routes import health, chat
 
 from app.middleware.request_logging import RequestLoggingMiddleware
 
@@ -80,6 +80,12 @@ logfire.instrument_fastapi(app)
 app.include_router(
     health.router,
     tags=["Health"]
+)
+
+app.include_router(
+    chat.router,
+    prefix="/api/v1/chat",
+    tags=["Chat"]
 )
 
 
