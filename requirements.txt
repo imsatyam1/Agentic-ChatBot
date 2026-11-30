@@ -1,0 +1,55 @@
+
+# -------------------------
+# FastAPI & Server
+# -------------------------
+fastapi
+uvicorn[standard]
+python-multipart
+
+# -------------------------
+# Configuration & Validation
+# -------------------------
+pydantic
+pydantic-settings
+python-dotenv
+
+# -------------------------
+# Database
+# -------------------------
+sqlalchemy
+psycopg2-binary
+
+# -------------------------
+# LLM & Embeddings
+# -------------------------
+openai
+langchain
+langchain-openai
+langchain-community
+
+# -------------------------
+# Vector Database
+# -------------------------
+chromadb
+
+# -------------------------
+# Document Processing
+# -------------------------
+pypdf
+python-docx
+
+# -------------------------
+# Agent Framework
+# -------------------------
+langgraph
+
+# -------------------------
+# Utilities
+# -------------------------
+tiktoken
+
+# -------------------------
+# Testing
+# -------------------------
+pytest
+httpx
