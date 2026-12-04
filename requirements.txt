@@ -24,6 +24,8 @@ python-dotenv
 # -------------------------
 sqlalchemy
 psycopg2-binary
+sqlite-vec
+aiosqlite
 
 # -------------------------
 # LLM & Embeddings
@@ -49,6 +51,7 @@ python-docx
 # Agent Framework
 # -------------------------
 langgraph
+langgraph-checkpoint-sqlite
 
 # -------------------------
 # Utilities

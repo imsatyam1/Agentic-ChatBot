@@ -4,6 +4,7 @@ const CONVERSATIONS_KEY = "agentic_rag_conversations_v1";
 const ACTIVE_ID_KEY = "agentic_rag_active_conversation_v1";
 const THEME_KEY = "agentic_rag_theme_v1";
 const API_BASE_URL_KEY = "agentic_rag_api_base_url_v1";
+const SIDEBAR_OPEN_KEY = "agentic_rag_sidebar_open_v1";
 
 export function generateId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -116,6 +117,28 @@ export function saveStoredApiBaseUrl(url: string): void {
     } else {
       localStorage.removeItem(API_BASE_URL_KEY);
     }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadSidebarOpen(): boolean {
+  try {
+    const stored = localStorage.getItem(SIDEBAR_OPEN_KEY);
+    if (stored === "true") return true;
+    if (stored === "false") return false;
+  } catch {
+    // Ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    return window.innerWidth >= 768;
+  }
+  return true;
+}
+
+export function saveSidebarOpen(isOpen: boolean): void {
+  try {
+    localStorage.setItem(SIDEBAR_OPEN_KEY, String(isOpen));
   } catch {
     // Ignore storage errors
   }

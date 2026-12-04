@@ -1,11 +1,16 @@
-import { PanelLeft, Plus, WifiOff } from "lucide-react";
+import { Loader2, PanelLeft, Plus, WifiOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatInput } from "@/components/ChatInput";
 import { EmptyState } from "@/components/EmptyState";
 import { MessageBubble } from "@/components/MessageBubble";
 import { SettingsModal } from "@/components/SettingsModal";
 import { Sidebar } from "@/components/Sidebar";
-import { ChatApiError, checkHealth, sendChatMessage } from "@/services/api";
+import {
+  ChatApiError,
+  checkHealth,
+  fetchChatHistory,
+  streamChatMessage,
+} from "@/services/api";
 import type {
   BackendStatus,
   ChatMessage,
@@ -18,9 +23,11 @@ import {
   generateId,
   loadActiveConversationId,
   loadConversations,
+  loadSidebarOpen,
   loadTheme,
   saveActiveConversationId,
   saveConversations,
+  saveSidebarOpen,
   saveTheme,
 } from "@/utils/storage";
 
@@ -49,13 +56,17 @@ export function App() {
   const [activeId, setActiveId] = useState<string>(initial.activeId);
   const [inputValue, setInputValue] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSidebarOpen);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
   const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
   const [backendServiceName, setBackendServiceName] = useState("Agentic RAG");
+  const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const activeStreamConvIdRef = useRef<string | null>(null);
+  const historyAbortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const activeConversation =
@@ -82,6 +93,10 @@ export function App() {
     }
     saveTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    saveSidebarOpen(sidebarOpen);
+  }, [sidebarOpen]);
 
   // Check backend health
   const refreshHealth = useCallback(async () => {
@@ -126,14 +141,168 @@ export function App() {
 
   // Auto-scroll to latest message
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [activeConversation?.messages]);
+    messagesEndRef.current?.scrollIntoView({
+      behavior: isGenerating ? "auto" : "smooth",
+    });
+  }, [activeConversation?.messages, isGenerating]);
+
+  const syncThreadHistory = useCallback(
+    async (convId: string, threadId: string) => {
+      if (activeStreamConvIdRef.current === convId) {
+        return;
+      }
+
+      historyAbortRef.current?.abort();
+      const controller = new AbortController();
+      historyAbortRef.current = controller;
+
+      setLoadingHistoryId(convId);
+      setHistoryError(null);
+
+      try {
+        const history = await fetchChatHistory(threadId, controller.signal);
+        if (controller.signal.aborted || activeStreamConvIdRef.current === convId) {
+          return;
+        }
+
+        if (history) {
+          setBackendStatus("online");
+          setConversations((prev) =>
+            prev.map((conv) => {
+              if (conv.id !== convId) return conv;
+
+              const mergedMessages: ChatMessage[] = history.messages.map(
+                (item, idx) => {
+                  const existing =
+                    conv.messages.find((m) => m.id === item.id) ??
+                    (conv.messages[idx]?.role === item.role &&
+                    conv.messages[idx]?.content === item.content
+                      ? conv.messages[idx]
+                      : undefined);
+
+                  return {
+                    id: item.id,
+                    role: item.role,
+                    content: item.content,
+                    timestamp: existing?.timestamp ?? conv.updatedAt,
+                    status: "sent",
+                    stopped: existing?.stopped,
+                    latencyMs: existing?.latencyMs,
+                  };
+                },
+              );
+
+              const firstUserMsg = mergedMessages.find((m) => m.role === "user");
+              const nextTitle =
+                conv.title === "New Chat" && firstUserMsg
+                  ? deriveConversationTitle(firstUserMsg.content)
+                  : conv.title;
+
+              return {
+                ...conv,
+                title: nextTitle,
+                messages: mergedMessages,
+              };
+            }),
+          );
+        }
+      } catch (error) {
+        if (error instanceof ChatApiError && error.isCanceled) {
+          return;
+        }
+        setHistoryError(
+          error instanceof Error
+            ? error.message
+            : "Failed to load thread history.",
+        );
+      } finally {
+        if (historyAbortRef.current === controller) {
+          historyAbortRef.current = null;
+          setLoadingHistoryId((prev) => (prev === convId ? null : prev));
+        }
+      }
+    },
+    [],
+  );
+
+  // Sync active thread from backend on initial load if it already has messages
+  useEffect(() => {
+    const initialConv = initial.conversations.find(
+      (c) => c.id === initial.activeId,
+    );
+    if (!initialConv || initialConv.messages.length === 0) return;
+
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+
+    void (async () => {
+      try {
+        const history = await fetchChatHistory(
+          initialConv.threadId,
+          controller.signal,
+        );
+        if (
+          controller.signal.aborted ||
+          !history ||
+          activeStreamConvIdRef.current === initialConv.id
+        ) {
+          return;
+        }
+        setConversations((prev) =>
+          prev.map((conv) => {
+            if (conv.id !== initialConv.id) return conv;
+            const mergedMessages: ChatMessage[] = history.messages.map(
+              (item, idx) => {
+                const existing =
+                  conv.messages.find((m) => m.id === item.id) ??
+                  (conv.messages[idx]?.role === item.role &&
+                  conv.messages[idx]?.content === item.content
+                    ? conv.messages[idx]
+                    : undefined);
+                return {
+                  id: item.id,
+                  role: item.role,
+                  content: item.content,
+                  timestamp: existing?.timestamp ?? conv.updatedAt,
+                  status: "sent",
+                  stopped: existing?.stopped,
+                  latencyMs: existing?.latencyMs,
+                };
+              },
+            );
+            return { ...conv, messages: mergedMessages };
+          }),
+        );
+      } catch {
+        // Keep locally cached history if backend is offline on initial mount
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }, [initial]);
+
+  const handleSelectConversation = useCallback(
+    (id: string) => {
+      setActiveId(id);
+      setHistoryError(null);
+      const selected = conversations.find((c) => c.id === id);
+      if (selected) {
+        void syncThreadHistory(selected.id, selected.threadId);
+      }
+    },
+    [conversations, syncThreadHistory],
+  );
 
   const handleNewConversation = useCallback(() => {
     if (isGenerating) {
       abortControllerRef.current?.abort();
       setIsGenerating(false);
     }
+    historyAbortRef.current?.abort();
+    setLoadingHistoryId(null);
+    setHistoryError(null);
     const existingEmpty = conversations.find((c) => c.messages.length === 0);
     if (existingEmpty) {
       setActiveId(existingEmpty.id);
@@ -169,6 +338,11 @@ export function App() {
       abortControllerRef.current?.abort();
       setIsGenerating(false);
     }
+    if (id === activeId) {
+      historyAbortRef.current?.abort();
+      setLoadingHistoryId(null);
+      setHistoryError(null);
+    }
     setConversations((prev) => {
       const remaining = prev.filter((c) => c.id !== id);
       if (remaining.length === 0) {
@@ -188,6 +362,9 @@ export function App() {
       abortControllerRef.current?.abort();
       setIsGenerating(false);
     }
+    historyAbortRef.current?.abort();
+    setLoadingHistoryId(null);
+    setHistoryError(null);
     const fresh = createEmptyConversation();
     setConversations([fresh]);
     setActiveId(fresh.id);
@@ -273,15 +450,29 @@ export function App() {
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    activeStreamConvIdRef.current = targetConv.id;
     setIsGenerating(true);
 
+    let streamedContent = "";
+
     try {
-      const response = await sendChatMessage(
+      const response = await streamChatMessage(
         {
           query: trimmed,
           thread_id: targetConv.threadId,
         },
-        controller.signal,
+        {
+          signal: controller.signal,
+          onChunk: (_chunk, accumulated) => {
+            streamedContent = accumulated;
+            updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
+              content: accumulated,
+              status: "streaming",
+              stopped: false,
+              errorMessage: undefined,
+            });
+          },
+        },
       );
 
       setBackendStatus("online");
@@ -289,32 +480,45 @@ export function App() {
       updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
         content: response.answer,
         status: "sent",
+        stopped: false,
         timestamp: new Date().toISOString(),
         latencyMs: response.latencyMs,
       });
     } catch (error) {
       if (error instanceof ChatApiError && error.isCanceled) {
-        updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
-          status: "error",
-          errorMessage: "Generation was stopped.",
-        });
+        if (streamedContent.length > 0) {
+          updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
+            content: streamedContent,
+            status: "sent",
+            stopped: true,
+            timestamp: new Date().toISOString(),
+          });
+        } else {
+          updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
+            status: "error",
+            errorMessage: "Generation was stopped.",
+          });
+        }
       } else if (error instanceof ChatApiError) {
         if (error.code === "NETWORK_ERROR") {
           setBackendStatus("offline");
         }
         updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
+          content: streamedContent,
           status: "error",
           errorMessage: error.message,
           requestId: error.requestId ?? undefined,
         });
       } else {
         updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
+          content: streamedContent,
           status: "error",
           errorMessage: "An unexpected error occurred.",
         });
       }
     } finally {
       abortControllerRef.current = null;
+      activeStreamConvIdRef.current = null;
       setIsGenerating(false);
     }
   };
@@ -371,7 +575,7 @@ export function App() {
         activeId={activeConversation?.id ?? ""}
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
-        onSelectConversation={(id) => setActiveId(id)}
+        onSelectConversation={handleSelectConversation}
         onNewConversation={handleNewConversation}
         onRenameConversation={handleRenameConversation}
         onDeleteConversation={handleDeleteConversation}
@@ -437,10 +641,44 @@ export function App() {
 
         {/* Messages viewport */}
         <main className="flex-1 overflow-y-auto">
-          {messages.length === 0 ? (
+          {historyError && (
+            <div className="mx-auto mt-3 w-full max-w-3xl px-3 sm:px-6">
+              <div className="flex items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-300">
+                <span>Could not refresh thread history: {historyError}</span>
+                {activeConversation && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void syncThreadHistory(
+                        activeConversation.id,
+                        activeConversation.threadId,
+                      )
+                    }
+                    className="ml-3 shrink-0 rounded-lg border border-amber-500/30 px-2 py-0.5 font-medium hover:bg-amber-500/20"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {loadingHistoryId === activeConversation?.id &&
+          messages.length === 0 ? (
+            <div className="flex h-full items-center justify-center gap-2 text-sm text-[var(--text-secondary)]">
+              <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+              <span>Loading conversation history...</span>
+            </div>
+          ) : messages.length === 0 ? (
             <EmptyState onSelectPrompt={handlePromptSelect} />
           ) : (
             <div className="mx-auto w-full max-w-3xl space-y-2 px-3 py-6 sm:px-6">
+              {loadingHistoryId === activeConversation?.id && (
+                <div className="flex items-center justify-center gap-1.5 pb-1 text-[11px] text-[var(--text-muted)]">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>Syncing thread history...</span>
+                </div>
+              )}
               {messages.map((msg, idx) => (
                 <MessageBubble
                   key={msg.id}

@@ -1,8 +1,8 @@
 import axios, { AxiosError } from "axios";
 import type {
   ApiErrorResponse,
+  ChatHistoryResponsePayload,
   ChatRequestPayload,
-  ChatResponsePayload,
   HealthResponsePayload,
 } from "@/types/chat";
 import { loadStoredApiBaseUrl } from "@/utils/storage";
@@ -47,6 +47,35 @@ export class ChatApiError extends Error {
   }
 }
 
+function buildApiErrorFromPayload(
+  data: Partial<ApiErrorResponse> | undefined,
+  status?: number,
+  fallbackMessage?: string,
+): ChatApiError {
+  if (data?.error?.message) {
+    const detailMsg = data.error.details
+      ?.map((d) => `${d.field}: ${d.message}`)
+      .join("; ");
+    const fullMessage = detailMsg
+      ? `${data.error.message} (${detailMsg})`
+      : data.error.message;
+
+    return new ChatApiError(fullMessage, {
+      code: data.error.code ?? "API_ERROR",
+      status,
+      requestId: data.request_id,
+    });
+  }
+
+  return new ChatApiError(
+    fallbackMessage || `Server responded with status ${status ?? "error"}.`,
+    {
+      code: "HTTP_ERROR",
+      status,
+    },
+  );
+}
+
 function parseAxiosError(error: unknown): ChatApiError {
   if (axios.isCancel(error)) {
     return new ChatApiError("Request was canceled.", {
@@ -60,18 +89,7 @@ function parseAxiosError(error: unknown): ChatApiError {
     const data = error.response?.data as Partial<ApiErrorResponse> | undefined;
 
     if (data?.error?.message) {
-      const detailMsg = data.error.details
-        ?.map((d) => `${d.field}: ${d.message}`)
-        .join("; ");
-      const fullMessage = detailMsg
-        ? `${data.error.message} (${detailMsg})`
-        : data.error.message;
-
-      return new ChatApiError(fullMessage, {
-        code: data.error.code ?? "API_ERROR",
-        status,
-        requestId: data.request_id,
-      });
+      return buildApiErrorFromPayload(data, status);
     }
 
     if (error.code === "ECONNABORTED") {
@@ -90,13 +108,7 @@ function parseAxiosError(error: unknown): ChatApiError {
       );
     }
 
-    return new ChatApiError(
-      error.message || `Server responded with status ${status ?? "error"}.`,
-      {
-        code: "HTTP_ERROR",
-        status,
-      },
-    );
+    return buildApiErrorFromPayload(undefined, status, error.message);
   }
 
   if (error instanceof Error) {
@@ -124,34 +136,242 @@ export async function checkHealth(
   }
 }
 
-export interface SendChatResult {
+export async function fetchChatHistory(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<ChatHistoryResponsePayload | null> {
+  const baseUrl = getEffectiveApiBaseUrl();
+  try {
+    const response = await axios.get<ChatHistoryResponsePayload>(
+      `${baseUrl}/api/v1/chat/chat-history/${encodeURIComponent(threadId)}`,
+      {
+        timeout: 10000,
+        signal,
+      },
+    );
+    return response.data;
+  } catch (error) {
+    if (error instanceof AxiosError && error.response?.status === 404) {
+      return null;
+    }
+    throw parseAxiosError(error);
+  }
+}
+
+export interface StreamChatOptions {
+  signal?: AbortSignal;
+  onChunk?: (chunk: string, accumulated: string) => void;
+}
+
+export interface StreamChatResult {
   answer: string;
   latencyMs: number;
 }
 
-export async function sendChatMessage(
+function extractTextContent(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (
+          typeof part === "object" &&
+          part !== null &&
+          "text" in part &&
+          typeof (part as { text: unknown }).text === "string"
+        ) {
+          return (part as { text: string }).text;
+        }
+        return "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+function parseSseFrame(frame: string): { event: string; data: string } | null {
+  const lines = frame.split("\n");
+  let eventName = "message";
+  const dataLines: string[] = [];
+
+  for (const rawLine of lines) {
+    if (!rawLine || rawLine.startsWith(":")) {
+      continue;
+    }
+    const colonIdx = rawLine.indexOf(":");
+    const field = colonIdx === -1 ? rawLine : rawLine.slice(0, colonIdx);
+    let value = colonIdx === -1 ? "" : rawLine.slice(colonIdx + 1);
+    if (value.startsWith(" ")) {
+      value = value.slice(1);
+    }
+
+    if (field === "event") {
+      eventName = value || "message";
+    } else if (field === "data") {
+      dataLines.push(value);
+    }
+  }
+
+  if (dataLines.length === 0) {
+    return null;
+  }
+
+  return {
+    event: eventName,
+    data: dataLines.join("\n"),
+  };
+}
+
+export async function streamChatMessage(
   payload: ChatRequestPayload,
-  signal?: AbortSignal,
-): Promise<SendChatResult> {
+  options?: StreamChatOptions,
+): Promise<StreamChatResult> {
   const baseUrl = getEffectiveApiBaseUrl();
   const startedAt = Date.now();
+  const signal = options?.signal;
+
+  let response: Response;
   try {
-    const response = await axios.post<ChatResponsePayload>(
-      `${baseUrl}/api/v1/chat/`,
-      payload,
-      {
-        headers: {
-          "Content-Type": "application/json",
-        },
-        timeout: 120000,
-        signal,
+    response = await fetch(`${baseUrl}/api/v1/chat/`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
       },
+      body: JSON.stringify(payload),
+      signal,
+    });
+  } catch (error) {
+    if (
+      signal?.aborted ||
+      (error instanceof DOMException && error.name === "AbortError")
+    ) {
+      throw new ChatApiError("Request was canceled.", {
+        code: "CANCELED",
+        isCanceled: true,
+      });
+    }
+    throw new ChatApiError(
+      "Unable to reach the backend server. Ensure FastAPI is running on port 8000.",
+      { code: "NETWORK_ERROR" },
     );
+  }
+
+  if (!response.ok) {
+    let errorData: Partial<ApiErrorResponse> | undefined;
+    try {
+      errorData = (await response.json()) as Partial<ApiErrorResponse>;
+    } catch {
+      // Response body is not JSON
+    }
+    throw buildApiErrorFromPayload(errorData, response.status);
+  }
+
+  if (!response.body) {
+    throw new ChatApiError("Streaming response body is unavailable.", {
+      code: "STREAM_ERROR",
+      status: response.status,
+    });
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let accumulated = "";
+  let doneReceived = false;
+
+  const processFrame = (rawFrame: string) => {
+    const parsedFrame = parseSseFrame(rawFrame);
+    if (!parsedFrame) return;
+
+    const { event, data } = parsedFrame;
+
+    if (data === "[DONE]") {
+      doneReceived = true;
+      return;
+    }
+
+    let parsedJson: Record<string, unknown> | null = null;
+    try {
+      const candidate: unknown = JSON.parse(data);
+      if (typeof candidate === "object" && candidate !== null) {
+        parsedJson = candidate as Record<string, unknown>;
+      }
+    } catch {
+      // Non-JSON payload fallback
+    }
+
+    if (event === "error") {
+      const errMsg =
+        typeof parsedJson?.error === "string"
+          ? parsedJson.error
+          : data || "Streaming error occurred.";
+      throw new ChatApiError(errMsg, { code: "STREAM_ERROR" });
+    }
+
+    if (parsedJson && typeof parsedJson.error === "string") {
+      throw new ChatApiError(parsedJson.error, { code: "STREAM_ERROR" });
+    }
+
+    const chunkText = parsedJson
+      ? extractTextContent(parsedJson.content)
+      : data;
+
+    if (chunkText) {
+      accumulated += chunkText;
+      options?.onChunk?.(chunkText, accumulated);
+    }
+  };
+
+  try {
+    while (!doneReceived) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+
+      let boundaryIdx = buffer.indexOf("\n\n");
+      while (boundaryIdx !== -1) {
+        const frame = buffer.slice(0, boundaryIdx);
+        buffer = buffer.slice(boundaryIdx + 2);
+        processFrame(frame);
+        if (doneReceived) break;
+        boundaryIdx = buffer.indexOf("\n\n");
+      }
+    }
+
+    // Flush remaining decoder bytes and trailing frame if stream closed without trailing \n\n
+    buffer += decoder.decode().replace(/\r\n/g, "\n");
+    if (!doneReceived && buffer.trim()) {
+      processFrame(buffer);
+    }
+
     return {
-      answer: response.data.answer,
+      answer: accumulated,
       latencyMs: Math.max(0, Date.now() - startedAt),
     };
   } catch (error) {
-    throw parseAxiosError(error);
+    if (error instanceof ChatApiError) {
+      throw error;
+    }
+    if (
+      signal?.aborted ||
+      (error instanceof DOMException && error.name === "AbortError")
+    ) {
+      throw new ChatApiError("Request was canceled.", {
+        code: "CANCELED",
+        isCanceled: true,
+      });
+    }
+    throw new ChatApiError(
+      error instanceof Error
+        ? error.message
+        : "Stream interrupted unexpectedly.",
+      { code: "STREAM_ERROR" },
+    );
+  } finally {
+    reader.releaseLock();
   }
 }

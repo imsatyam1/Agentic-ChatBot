@@ -1,6 +1,6 @@
 export type MessageRole = "user" | "assistant";
 
-export type MessageStatus = "sent" | "pending" | "error";
+export type MessageStatus = "sent" | "pending" | "streaming" | "error";
 
 export interface ChatMessage {
   id: string;
@@ -8,6 +8,7 @@ export interface ChatMessage {
   content: string;
   timestamp: string;
   status?: MessageStatus;
+  stopped?: boolean;
   errorMessage?: string;
   requestId?: string;
   latencyMs?: number;
@@ -29,6 +30,17 @@ export interface ChatRequestPayload {
 
 export interface ChatResponsePayload {
   answer: string;
+}
+
+export interface ChatHistoryMessage {
+  id: string;
+  role: MessageRole;
+  content: string;
+}
+
+export interface ChatHistoryResponsePayload {
+  thread_id: string;
+  messages: ChatHistoryMessage[];
 }
 
 export interface HealthResponsePayload {

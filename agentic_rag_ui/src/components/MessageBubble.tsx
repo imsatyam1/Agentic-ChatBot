@@ -77,10 +77,14 @@ export function MessageBubble({
     );
   }
 
-  // Assistant message
+  const isPending = message.status === "pending";
+  const isStreaming = message.status === "streaming";
+  const isError = message.status === "error";
+  const hasContent = message.content.length > 0;
+
   return (
     <div className="group flex items-start gap-3 px-2 py-2.5">
-      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/20">
+      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/20 bg-[var(--accent-soft)] text-[var(--accent)]">
         <Bot className="h-4 w-4" />
       </div>
 
@@ -92,14 +96,25 @@ export function MessageBubble({
           <span className="text-[var(--text-muted)]">
             {formatTime(message.timestamp)}
           </span>
+          {isStreaming && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+              Streaming
+            </span>
+          )}
+          {message.stopped && (
+            <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10.5px] text-amber-400">
+              Stopped
+            </span>
+          )}
           {typeof message.latencyMs === "number" && (
-            <span className="rounded-full bg-[var(--bg-secondary)] px-2 py-0.5 text-[10.5px] text-[var(--text-muted)] border border-[var(--border-subtle)]">
+            <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2 py-0.5 text-[10.5px] text-[var(--text-muted)]">
               {(message.latencyMs / 1000).toFixed(1)}s
             </span>
           )}
         </div>
 
-        {message.status === "pending" ? (
+        {isPending ? (
           <div className="inline-flex items-center gap-2.5 rounded-2xl rounded-tl-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 text-sm text-[var(--text-secondary)]">
             <span className="flex items-center gap-1">
               <span className="typing-dot h-2 w-2 rounded-full bg-[var(--accent)]" />
@@ -110,42 +125,54 @@ export function MessageBubble({
               Thinking...
             </span>
           </div>
-        ) : message.status === "error" ? (
-          <div className="rounded-2xl rounded-tl-sm border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-            <div className="flex items-start gap-2.5">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-              <div className="min-w-0 flex-1 space-y-1">
-                <p className="font-medium text-red-300">
-                  Failed to generate response
-                </p>
-                <p className="text-xs text-red-400/90 break-words">
-                  {message.errorMessage || "An unexpected error occurred."}
-                </p>
-                {message.requestId && (
-                  <p className="font-mono text-[11px] text-red-400/70">
-                    Request ID: {message.requestId}
-                  </p>
+        ) : (
+          <>
+            {hasContent && (
+              <div className="rounded-2xl rounded-tl-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 shadow-xs">
+                <MarkdownRenderer content={message.content} />
+                {isStreaming && (
+                  <span
+                    className="mt-1 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-[var(--accent)] align-middle"
+                    aria-hidden="true"
+                  />
                 )}
               </div>
-              {onRetry && !isGenerating && (
-                <button
-                  type="button"
-                  onClick={onRetry}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/15 px-2.5 py-1 text-xs font-medium text-red-200 transition hover:bg-red-500/25"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  Retry
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="rounded-2xl rounded-tl-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 shadow-xs">
-            <MarkdownRenderer content={message.content} />
-          </div>
+            )}
+
+            {isError && (
+              <div className="rounded-2xl rounded-tl-sm border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="font-medium text-red-300">
+                      Failed to generate response
+                    </p>
+                    <p className="text-xs text-red-400/90 break-words">
+                      {message.errorMessage || "An unexpected error occurred."}
+                    </p>
+                    {message.requestId && (
+                      <p className="font-mono text-[11px] text-red-400/70">
+                        Request ID: {message.requestId}
+                      </p>
+                    )}
+                  </div>
+                  {onRetry && !isGenerating && (
+                    <button
+                      type="button"
+                      onClick={onRetry}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/15 px-2.5 py-1 text-xs font-medium text-red-200 transition hover:bg-red-500/25"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Retry
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
         )}
 
-        {message.status !== "pending" && message.status !== "error" && (
+        {!isPending && !isStreaming && hasContent && (
           <div className="flex items-center gap-1.5 pt-0.5 opacity-0 transition-opacity group-hover:opacity-100">
             <button
               type="button"
@@ -166,7 +193,7 @@ export function MessageBubble({
               )}
             </button>
 
-            {isLastAssistant && onRetry && !isGenerating && (
+            {isLastAssistant && !isError && onRetry && !isGenerating && (
               <button
                 type="button"
                 onClick={onRetry}

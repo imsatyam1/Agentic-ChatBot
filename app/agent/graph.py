@@ -1,21 +1,19 @@
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import InMemorySaver
+
 from app.agent.state import ChatState
 from app.agent.nodes import chat_node
 
 
-# Create graph
-graph = StateGraph(ChatState)
+def create_graph(checkpointer):
 
-# Register node
-graph.add_node("chat_node", chat_node)
+    # create graph
+    graph = StateGraph(ChatState)
 
-# Define workflow
-graph.add_edge(START, "chat_node")
-graph.add_edge("chat_node", END)
+    # add node
+    graph.add_node("chat_node", chat_node)
 
-# Initalize checkponter
-checkpointer = InMemorySaver()
+    # add edges
+    graph.add_edge(START, "chat_node")
+    graph.add_edge("chat_node", END)
 
-# Compile graph
-chatbot = graph.compile(checkpointer=checkpointer)
+    return graph.compile(checkpointer=checkpointer)

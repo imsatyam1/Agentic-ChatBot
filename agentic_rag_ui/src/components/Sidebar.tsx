@@ -91,18 +91,17 @@ export function Sidebar({
 
   return (
     <>
-      {/* Mobile backdrop */}
+      {/* Mobile backdrop (< md only) */}
       {isOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/50 backdrop-blur-xs lg:hidden"
-          onClick={onClose}
+          className="fixed inset-0 z-30 bg-black/50 backdrop-blur-xs md:hidden"
           aria-hidden="true"
         />
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-secondary)] transition-transform duration-200 ease-out lg:static lg:translate-x-0 ${
-          isOpen ? "translate-x-0" : "-translate-x-full lg:hidden"
+        className={`fixed inset-y-0 left-0 z-40 flex w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-secondary)] transition-transform duration-200 ease-out md:static md:translate-x-0 ${
+          isOpen ? "translate-x-0" : "-translate-x-full md:hidden"
         }`}
         aria-label="Conversation sidebar"
       >
@@ -120,8 +119,9 @@ export function Sidebar({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] lg:hidden"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             aria-label="Close sidebar"
+            title="Close sidebar"
           >
             <PanelLeftClose className="h-4 w-4" />
           </button>
@@ -153,7 +153,7 @@ export function Sidebar({
         </div>
 
         {/* Conversation list */}
-        <div className="flex-1 overflow-y-auto px-2.5 py-1">
+        <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-1">
           <div className="mb-1.5 px-2 text-[11px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
             Threads ({filteredConversations.length})
           </div>
@@ -205,34 +205,38 @@ export function Sidebar({
                       </form>
                     ) : (
                       <div
-                        className={`group flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs transition ${
-                          isActive
+                        className={`group flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs transition ${isActive
                             ? "bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]"
                             : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        }`}
+                          }`}
                       >
                         <button
                           type="button"
-                          onClick={() => {
-                            onSelectConversation(conv.id);
-                            onClose();
-                          }}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          onClick={() => onSelectConversation(conv.id)}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus:outline-none"
                         >
                           <MessageSquare
-                            className={`h-3.5 w-3.5 shrink-0 ${
-                              isActive
+                            className={`h-3.5 w-3.5 shrink-0 ${isActive
                                 ? "text-[var(--accent)]"
                                 : "text-[var(--text-muted)]"
-                            }`}
+                              }`}
                           />
                           <span className="truncate">{conv.title}</span>
                         </button>
 
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                        <div
+                          className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+                            isActive
+                              ? "opacity-100"
+                              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                          }`}
+                        >
                           <button
                             type="button"
-                            onClick={() => startEditing(conv)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startEditing(conv);
+                            }}
                             className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-primary)] hover:text-[var(--text-primary)]"
                             aria-label={`Rename ${conv.title}`}
                           >
@@ -240,7 +244,10 @@ export function Sidebar({
                           </button>
                           <button
                             type="button"
-                            onClick={() => onDeleteConversation(conv.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteConversation(conv.id);
+                            }}
                             className="rounded-md p-1 text-[var(--text-muted)] hover:bg-red-500/15 hover:text-red-400"
                             aria-label={`Delete ${conv.title}`}
                           >
@@ -273,9 +280,8 @@ export function Sidebar({
               title="Check backend health"
             >
               <RefreshCw
-                className={`h-3.5 w-3.5 ${
-                  backendStatus === "checking" ? "animate-spin" : ""
-                }`}
+                className={`h-3.5 w-3.5 ${backendStatus === "checking" ? "animate-spin" : ""
+                  }`}
               />
             </button>
           </div>
