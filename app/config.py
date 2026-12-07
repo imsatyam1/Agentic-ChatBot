@@ -1,7 +1,11 @@
 import json
 from functools import lru_cache
+from dotenv import load_dotenv
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Populate os.environ early so LangChain/LangGraph pick up LANGSMITH_* variables.
+load_dotenv()
 
 class Settings(BaseSettings):
     """Load and validate environment variables from `.env`.
@@ -98,6 +102,14 @@ class Settings(BaseSettings):
     AZURE_OPENAI_ENDPOINT: str = Field(default="")
     AZURE_OPENAI_API_KEY: str = Field(default="")
     AZURE_OPENAI_API_VERSION: str = Field(default="")    
+
+    # LangSmith Config
+    LANGSMITH_TRACING: bool = Field(default=False)
+    LANGSMITH_ENDPOINT: str = Field(default="")
+    LANGSMITH_API_KEY: str = Field(default="")
+    LANGSMITH_PROJECT: str = Field(default="")
+    LANGSMITH_AGENT_ID: str = Field(default="")
+    LANGSMITH_AGENT_ENVIRONMENT: str = Field(default="")
 
 
 @lru_cache

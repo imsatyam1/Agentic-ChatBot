@@ -16,9 +16,11 @@ async def chat(request: ChatRequest, http_request:Request):
     chatbot = http_request.app.state.chatbot
 
     config = {
-        "configurable": {
+        "configurable": { "thread_id": request.thread_id },
+        "metadata": {
             "thread_id": request.thread_id
-        }
+        },
+        "run_name": "chat_turn"
     }
 
     # Initialize graph state
@@ -99,6 +101,7 @@ async def get_chatHistory(thread_id: str, http_request: Request):
                     "content": message.content
                 }
                 for message in messages
+                if message.type in ("human", "ai") and message.content
             ]
         }
 

@@ -1,4 +1,6 @@
 
+import app.config  # noqa: F401  # Ensure .env is loaded into os.environ before LangGraph/LangChain imports
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
