@@ -50,6 +50,41 @@ class ReportTableItem(BaseModel):
 
 
 @tool
+def ask_database(question: str) -> dict[str, Any]:
+    """
+    Delegate a natural-language database question to the SQL Analytics Subgraph.
+    The subgraph discovers tables & schemas, drafts read-only SQL, waits for human approval,
+    executes the query (with automatic self-correction on SQL errors), and returns verified rows.
+    Call this tool by itself when database data is needed.
+    """
+    # Routed directly to the `sql_agent` subgraph node by `route_after_chat`.
+    return {"question": question}
+
+
+@tool
+def build_report(topic: str) -> dict[str, Any]:
+    """
+    Delegate an end-to-end executive Word (.docx) report request to the Report Builder Subgraph.
+    The subgraph inspects the schema, plans analytical SQL queries, obtains human approval,
+    gathers query results and charts, drafts executive sections, and renders a downloadable .docx file.
+    Call this tool by itself when the user asks to generate, create, export, or download a report.
+    """
+    # Routed directly to the `report_agent` subgraph node by `route_after_chat`.
+    return {"topic": topic}
+
+
+@tool
+def build_visualization(request: str, data_context: str = "") -> dict[str, Any]:
+    """
+    Delegate chart creation to the Visualization Subgraph after database data has been fetched.
+    The subgraph chooses the optimal chart type (bar, line, area, pie), shapes numeric series,
+    validates keys, and emits an interactive chart in the UI. Call this tool by itself.
+    """
+    # Routed directly to the `visualization_agent` subgraph node by `route_after_chat`.
+    return {"request": request, "data_context": data_context}
+
+
+@tool
 def calculator(first_num: float, second_num: float, operation: str) -> dict[str, Any]:
     """
     Perform a basic arithmetic operation on two numbers.
@@ -181,7 +216,7 @@ class _ExecuteSqlArgs(BaseModel):
     )
 
 
-def _extract_mcp_result(raw_result: Any) -> Any:
+def extract_mcp_result(raw_result: Any) -> Any:
     """Normalize MCP tool output (content blocks or JSON string) into clean Python/JSON data."""
     if isinstance(raw_result, list):
         texts = [
@@ -216,7 +251,7 @@ def wrap_mcp_sql_tools(mcp_tools: list[BaseTool]) -> list[BaseTool]:
         )
         mcp_tool = by_name["list_tables"]
         raw = await mcp_tool.ainvoke({"connection_id": connection_id}, config=config)
-        return _extract_mcp_result(raw)
+        return extract_mcp_result(raw)
 
     async def _get_table_schema(
         table_names: list[str],
@@ -230,7 +265,7 @@ def wrap_mcp_sql_tools(mcp_tools: list[BaseTool]) -> list[BaseTool]:
             {"table_names": table_names, "connection_id": connection_id},
             config=config,
         )
-        return _extract_mcp_result(raw)
+        return extract_mcp_result(raw)
 
     async def _execute_readonly_sql(
         sql: str,
@@ -244,7 +279,7 @@ def wrap_mcp_sql_tools(mcp_tools: list[BaseTool]) -> list[BaseTool]:
             {"sql": sql, "connection_id": connection_id},
             config=config,
         )
-        return _extract_mcp_result(raw)
+        return extract_mcp_result(raw)
 
     return [
         StructuredTool.from_function(
@@ -297,5 +332,12 @@ def build_local_fallback_sql_tools() -> list[BaseTool]:
 
     return [list_tables, get_table_schema, execute_readonly_sql]
 
+
+PARENT_AGENT_TOOLS: list[BaseTool] = [
+    ask_database,
+    build_report,
+    build_visualization,
+    calculator,
+]
 
 LOCAL_ANALYSIS_TOOLS: list[BaseTool] = [calculator, generate_chart, generate_report]

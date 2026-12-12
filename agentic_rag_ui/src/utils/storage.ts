@@ -6,7 +6,6 @@ const THEME_KEY = "agentic_rag_theme_v1";
 const API_BASE_URL_KEY = "agentic_rag_api_base_url_v1";
 const SIDEBAR_OPEN_KEY = "agentic_rag_sidebar_open_v1";
 const SELECTED_CONNECTION_KEY = "agentic_rag_connection_id_v1";
-const REQUIRE_SQL_APPROVAL_KEY = "agentic_rag_require_sql_approval_v1";
 
 export const DEFAULT_CONNECTION_ID = "sample";
 
@@ -162,25 +161,6 @@ export function loadSelectedConnectionId(): string {
 export function saveSelectedConnectionId(connectionId: string): void {
   try {
     localStorage.setItem(SELECTED_CONNECTION_KEY, connectionId);
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-export function loadRequireSqlApproval(): boolean {
-  try {
-    const stored = localStorage.getItem(REQUIRE_SQL_APPROVAL_KEY);
-    if (stored === "true") return true;
-    if (stored === "false") return false;
-  } catch {
-    // Ignore storage errors
-  }
-  return true;
-}
-
-export function saveRequireSqlApproval(enabled: boolean): void {
-  try {
-    localStorage.setItem(REQUIRE_SQL_APPROVAL_KEY, String(enabled));
   } catch {
     // Ignore storage errors
   }
