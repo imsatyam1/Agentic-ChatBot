@@ -1,9 +1,17 @@
 import axios, { AxiosError } from "axios";
 import type {
   ApiErrorResponse,
+  ChartSpec,
   ChatHistoryResponsePayload,
   ChatRequestPayload,
+  ConnectionFormPayload,
+  DatabaseConnectionItem,
+  DatabaseOverview,
   HealthResponsePayload,
+  PendingInterrupt,
+  ReportAttachment,
+  ResumeChatPayload,
+  ToolExecutionStep,
 } from "@/types/chat";
 import { loadStoredApiBaseUrl } from "@/utils/storage";
 
@@ -14,13 +22,19 @@ export function getDefaultApiBaseUrl(): string {
   if (envUrl && envUrl.trim()) {
     return envUrl.trim().replace(/\/+$/, "");
   }
-  // In Vite dev mode, requests to "" use the vite.config.ts proxy to http://127.0.0.1:8000
   return import.meta.env.DEV ? "" : "http://127.0.0.1:8000";
 }
 
 export function getEffectiveApiBaseUrl(): string {
   const custom = loadStoredApiBaseUrl();
   return custom || getDefaultApiBaseUrl();
+}
+
+export function resolveBackendUrl(relativeOrAbsoluteUrl: string): string {
+  if (/^https?:\/\//i.test(relativeOrAbsoluteUrl)) {
+    return relativeOrAbsoluteUrl;
+  }
+  return `${getEffectiveApiBaseUrl()}${relativeOrAbsoluteUrl}`;
 }
 
 export class ChatApiError extends Error {
@@ -48,11 +62,11 @@ export class ChatApiError extends Error {
 }
 
 function buildApiErrorFromPayload(
-  data: Partial<ApiErrorResponse> | undefined,
+  data: Partial<ApiErrorResponse> | { detail?: string } | undefined,
   status?: number,
   fallbackMessage?: string,
 ): ChatApiError {
-  if (data?.error?.message) {
+  if (data && "error" in data && data.error?.message) {
     const detailMsg = data.error.details
       ?.map((d) => `${d.field}: ${d.message}`)
       .join("; ");
@@ -65,6 +79,10 @@ function buildApiErrorFromPayload(
       status,
       requestId: data.request_id,
     });
+  }
+
+  if (data && "detail" in data && typeof data.detail === "string") {
+    return new ChatApiError(data.detail, { code: "HTTP_ERROR", status });
   }
 
   return new ChatApiError(
@@ -86,10 +104,13 @@ function parseAxiosError(error: unknown): ChatApiError {
 
   if (error instanceof AxiosError) {
     const status = error.response?.status;
-    const data = error.response?.data as Partial<ApiErrorResponse> | undefined;
+    const data = error.response?.data as
+      | Partial<ApiErrorResponse>
+      | { detail?: string }
+      | undefined;
 
-    if (data?.error?.message) {
-      return buildApiErrorFromPayload(data, status);
+    if (data) {
+      return buildApiErrorFromPayload(data, status, error.message);
     }
 
     if (error.code === "ECONNABORTED") {
@@ -158,9 +179,87 @@ export async function fetchChatHistory(
   }
 }
 
+export async function fetchConnections(): Promise<DatabaseConnectionItem[]> {
+  const baseUrl = getEffectiveApiBaseUrl();
+  try {
+    const res = await axios.get<{ connections: DatabaseConnectionItem[] }>(
+      `${baseUrl}/api/v1/connections/`,
+      { timeout: 8000 },
+    );
+    return res.data.connections;
+  } catch (error) {
+    throw parseAxiosError(error);
+  }
+}
+
+export async function testDbConnection(
+  payload: ConnectionFormPayload,
+): Promise<{ ok: boolean; dialect: string; table_count: number; host_label: string }> {
+  const baseUrl = getEffectiveApiBaseUrl();
+  try {
+    const res = await axios.post<{
+      ok: boolean;
+      dialect: string;
+      table_count: number;
+      host_label: string;
+    }>(`${baseUrl}/api/v1/connections/test`, payload, { timeout: 15000 });
+    return res.data;
+  } catch (error) {
+    throw parseAxiosError(error);
+  }
+}
+
+export async function createDbConnection(
+  payload: ConnectionFormPayload & { name: string },
+): Promise<DatabaseConnectionItem> {
+  const baseUrl = getEffectiveApiBaseUrl();
+  try {
+    const res = await axios.post<DatabaseConnectionItem>(
+      `${baseUrl}/api/v1/connections/`,
+      payload,
+      { timeout: 15000 },
+    );
+    return res.data;
+  } catch (error) {
+    throw parseAxiosError(error);
+  }
+}
+
+export async function deleteDbConnection(connectionId: string): Promise<void> {
+  const baseUrl = getEffectiveApiBaseUrl();
+  try {
+    await axios.delete(
+      `${baseUrl}/api/v1/connections/${encodeURIComponent(connectionId)}`,
+      { timeout: 8000 },
+    );
+  } catch (error) {
+    throw parseAxiosError(error);
+  }
+}
+
+export async function fetchConnectionSchema(
+  connectionId: string,
+): Promise<DatabaseOverview> {
+  const baseUrl = getEffectiveApiBaseUrl();
+  try {
+    const res = await axios.get<DatabaseOverview>(
+      `${baseUrl}/api/v1/connections/${encodeURIComponent(connectionId)}/schema`,
+      { timeout: 15000 },
+    );
+    return res.data;
+  } catch (error) {
+    throw parseAxiosError(error);
+  }
+}
+
 export interface StreamChatOptions {
   signal?: AbortSignal;
   onChunk?: (chunk: string, accumulated: string) => void;
+  onToolStart?: (step: ToolExecutionStep) => void;
+  onToolEnd?: (step: ToolExecutionStep) => void;
+  onChart?: (chart: ChartSpec) => void;
+  onReportReady?: (report: ReportAttachment) => void;
+  onInterrupt?: (interrupt: PendingInterrupt) => void;
 }
 
 export interface StreamChatResult {
@@ -224,23 +323,23 @@ function parseSseFrame(frame: string): { event: string; data: string } | null {
   };
 }
 
-export async function streamChatMessage(
-  payload: ChatRequestPayload,
+async function postSseStream(
+  url: string,
+  bodyPayload: object,
   options?: StreamChatOptions,
 ): Promise<StreamChatResult> {
-  const baseUrl = getEffectiveApiBaseUrl();
   const startedAt = Date.now();
   const signal = options?.signal;
 
   let response: Response;
   try {
-    response = await fetch(`${baseUrl}/api/v1/chat/`, {
+    response = await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(bodyPayload),
       signal,
     });
   } catch (error) {
@@ -260,9 +359,11 @@ export async function streamChatMessage(
   }
 
   if (!response.ok) {
-    let errorData: Partial<ApiErrorResponse> | undefined;
+    let errorData: Partial<ApiErrorResponse> | { detail?: string } | undefined;
     try {
-      errorData = (await response.json()) as Partial<ApiErrorResponse>;
+      errorData = (await response.json()) as
+        | Partial<ApiErrorResponse>
+        | { detail?: string };
     } catch {
       // Response body is not JSON
     }
@@ -311,6 +412,51 @@ export async function streamChatMessage(
       throw new ChatApiError(errMsg, { code: "STREAM_ERROR" });
     }
 
+    if (event === "tool_start" && parsedJson) {
+      options?.onToolStart?.({
+        id: String(parsedJson.id ?? ""),
+        name: String(parsedJson.name ?? "tool"),
+        args:
+          typeof parsedJson.args === "object" && parsedJson.args !== null
+            ? (parsedJson.args as Record<string, unknown>)
+            : undefined,
+        status: "running",
+      });
+      return;
+    }
+
+    if (event === "tool_end" && parsedJson) {
+      options?.onToolEnd?.({
+        id: String(parsedJson.id ?? ""),
+        name: String(parsedJson.name ?? "tool"),
+        args:
+          typeof parsedJson.args === "object" && parsedJson.args !== null
+            ? (parsedJson.args as Record<string, unknown>)
+            : undefined,
+        status: parsedJson.status === "error" ? "error" : "done",
+        summary:
+          typeof parsedJson.summary === "string"
+            ? parsedJson.summary
+            : undefined,
+      });
+      return;
+    }
+
+    if (event === "chart" && parsedJson) {
+      options?.onChart?.(parsedJson as unknown as ChartSpec);
+      return;
+    }
+
+    if (event === "report_ready" && parsedJson) {
+      options?.onReportReady?.(parsedJson as unknown as ReportAttachment);
+      return;
+    }
+
+    if (event === "interrupt" && parsedJson) {
+      options?.onInterrupt?.(parsedJson as unknown as PendingInterrupt);
+      return;
+    }
+
     if (parsedJson && typeof parsedJson.error === "string") {
       throw new ChatApiError(parsedJson.error, { code: "STREAM_ERROR" });
     }
@@ -342,7 +488,6 @@ export async function streamChatMessage(
       }
     }
 
-    // Flush remaining decoder bytes and trailing frame if stream closed without trailing \n\n
     buffer += decoder.decode().replace(/\r\n/g, "\n");
     if (!doneReceived && buffer.trim()) {
       processFrame(buffer);
@@ -374,4 +519,20 @@ export async function streamChatMessage(
   } finally {
     reader.releaseLock();
   }
+}
+
+export async function streamChatMessage(
+  payload: ChatRequestPayload,
+  options?: StreamChatOptions,
+): Promise<StreamChatResult> {
+  const baseUrl = getEffectiveApiBaseUrl();
+  return postSseStream(`${baseUrl}/api/v1/chat/`, payload, options);
+}
+
+export async function resumeChatStream(
+  payload: ResumeChatPayload,
+  options?: StreamChatOptions,
+): Promise<StreamChatResult> {
+  const baseUrl = getEffectiveApiBaseUrl();
+  return postSseStream(`${baseUrl}/api/v1/chat/resume`, payload, options);
 }

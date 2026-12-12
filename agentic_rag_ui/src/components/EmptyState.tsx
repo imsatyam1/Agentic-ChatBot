@@ -1,52 +1,60 @@
-import { BookOpen, Code2, Cpu, Sparkles } from "lucide-react";
+import { BarChart3, Database, FileText, TrendingUp } from "lucide-react";
 
 interface EmptyStateProps {
   onSelectPrompt: (prompt: string) => void;
+  activeConnectionName?: string;
 }
 
 const STARTER_PROMPTS = [
   {
-    icon: Sparkles,
-    title: "Explore capabilities",
-    description: "Understand what this assistant can help you with today",
-    prompt: "What can you help me with, and how should I structure my questions?",
+    icon: Database,
+    title: "Explore database schema",
+    description: "Inspect available tables, relationships, and row counts",
+    prompt:
+      "List all tables in the connected database, summarize what each table stores, and show their key columns.",
   },
   {
-    icon: BookOpen,
-    title: "Summarize a concept",
-    description: "Break down complex topics into clear, structured notes",
+    icon: BarChart3,
+    title: "Revenue by category (Chart)",
+    description: "Analyze completed revenue & profit margin with a bar chart",
     prompt:
-      "Explain how Retrieval-Augmented Generation (RAG) differs from standard LLM prompting in 4 concise bullet points.",
+      "Show total revenue and profit by product category for completed orders, include a bar chart and summary table.",
   },
   {
-    icon: Code2,
-    title: "Write or review code",
-    description: "Generate clean snippets, debug issues, or refactor logic",
+    icon: TrendingUp,
+    title: "Monthly revenue trend",
+    description: "Plot month-over-month sales growth with an area chart",
     prompt:
-      "Write a clean Python async context manager example with type hints and error handling.",
+      "Calculate monthly completed order revenue over time, compute month-over-month percentage growth, and plot a line chart.",
   },
   {
-    icon: Cpu,
-    title: "Agentic reasoning",
-    description: "Walk through multi-step analysis and architecture decisions",
+    icon: FileText,
+    title: "Generate executive .docx report",
+    description: "Create a downloadable Word report with KPIs and SQL queries",
     prompt:
-      "Design a step-by-step checklist for evaluating an agentic RAG pipeline in production.",
+      "Perform an end-to-end business performance analysis (top customers, top products, regional revenue breakdown), show a chart, and generate a downloadable .docx executive report.",
   },
 ];
 
-export function EmptyState({ onSelectPrompt }: EmptyStateProps) {
+export function EmptyState({
+  onSelectPrompt,
+  activeConnectionName,
+}: EmptyStateProps) {
   return (
     <div className="mx-auto flex h-full max-w-3xl flex-col items-center justify-center px-4 py-10">
       <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)] shadow-sm">
-        <Sparkles className="h-6 w-6" />
+        <BarChart3 className="h-6 w-6" />
       </div>
 
       <h1 className="text-center text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
-        Agentic RAG Assistant
+        Data Analytics Agent
       </h1>
       <p className="mt-2 max-w-lg text-center text-sm leading-relaxed text-[var(--text-secondary)]">
-        Start a new conversation thread. Context is preserved per thread on the
-        backend so you can ask follow-ups naturally.
+        Ask questions in plain English against{" "}
+        <span className="font-medium text-[var(--text-primary)]">
+          {activeConnectionName || "your selected database"}
+        </span>
+        . Generate interactive charts, inspect SQL, and export Word reports.
       </p>
 
       <div className="mt-8 grid w-full grid-cols-1 gap-3 sm:grid-cols-2">

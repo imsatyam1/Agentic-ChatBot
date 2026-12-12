@@ -5,6 +5,10 @@ const ACTIVE_ID_KEY = "agentic_rag_active_conversation_v1";
 const THEME_KEY = "agentic_rag_theme_v1";
 const API_BASE_URL_KEY = "agentic_rag_api_base_url_v1";
 const SIDEBAR_OPEN_KEY = "agentic_rag_sidebar_open_v1";
+const SELECTED_CONNECTION_KEY = "agentic_rag_connection_id_v1";
+const REQUIRE_SQL_APPROVAL_KEY = "agentic_rag_require_sql_approval_v1";
+
+export const DEFAULT_CONNECTION_ID = "sample";
 
 export function generateId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -13,12 +17,15 @@ export function generateId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function createEmptyConversation(): Conversation {
+export function createEmptyConversation(
+  connectionId: string = DEFAULT_CONNECTION_ID,
+): Conversation {
   const now = new Date().toISOString();
   return {
     id: generateId(),
     threadId: `thread-${generateId()}`,
-    title: "New Chat",
+    connectionId,
+    title: "New Analysis",
     messages: [],
     createdAt: now,
     updatedAt: now,
@@ -27,7 +34,7 @@ export function createEmptyConversation(): Conversation {
 
 export function deriveConversationTitle(query: string): string {
   const cleaned = query.trim().replace(/\s+/g, " ");
-  if (!cleaned) return "New Chat";
+  if (!cleaned) return "New Analysis";
   if (cleaned.length <= 44) return cleaned;
   return `${cleaned.slice(0, 44).trimEnd()}...`;
 }
@@ -139,6 +146,41 @@ export function loadSidebarOpen(): boolean {
 export function saveSidebarOpen(isOpen: boolean): void {
   try {
     localStorage.setItem(SIDEBAR_OPEN_KEY, String(isOpen));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadSelectedConnectionId(): string {
+  try {
+    return localStorage.getItem(SELECTED_CONNECTION_KEY) || DEFAULT_CONNECTION_ID;
+  } catch {
+    return DEFAULT_CONNECTION_ID;
+  }
+}
+
+export function saveSelectedConnectionId(connectionId: string): void {
+  try {
+    localStorage.setItem(SELECTED_CONNECTION_KEY, connectionId);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadRequireSqlApproval(): boolean {
+  try {
+    const stored = localStorage.getItem(REQUIRE_SQL_APPROVAL_KEY);
+    if (stored === "true") return true;
+    if (stored === "false") return false;
+  } catch {
+    // Ignore storage errors
+  }
+  return true;
+}
+
+export function saveRequireSqlApproval(enabled: boolean): void {
+  try {
+    localStorage.setItem(REQUIRE_SQL_APPROVAL_KEY, String(enabled));
   } catch {
     // Ignore storage errors
   }
