@@ -14,18 +14,14 @@ class ChatRequest(BaseModel):
         default="sample",
         description="Selected database connection identifier",
     )
-    require_sql_approval: bool = Field(
-        default=True,
-        description="Pause for human approval before executing SQL queries",
-    )
 
 
 class ResumeChatRequest(BaseModel):
     thread_id: str
     connection_id: str = Field(default="sample")
-    require_sql_approval: bool = Field(default=True)
     action: Literal["approve", "edit", "reject"]
     edited_sql: str | None = None
+    edited_queries: dict[str, str] | None = None
     feedback: str | None = None
 
 

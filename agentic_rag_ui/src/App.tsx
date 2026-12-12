@@ -44,13 +44,11 @@ import {
   generateId,
   loadActiveConversationId,
   loadConversations,
-  loadRequireSqlApproval,
   loadSelectedConnectionId,
   loadSidebarOpen,
   loadTheme,
   saveActiveConversationId,
   saveConversations,
-  saveRequireSqlApproval,
   saveSelectedConnectionId,
   saveSidebarOpen,
   saveTheme,
@@ -106,9 +104,6 @@ export function App() {
   const [selectedConnectionId, setSelectedConnectionId] = useState<string>(
     loadSelectedConnectionId,
   );
-  const [requireSqlApproval, setRequireSqlApproval] = useState<boolean>(
-    loadRequireSqlApproval,
-  );
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeStreamConvIdRef = useRef<string | null>(null);
@@ -153,10 +148,6 @@ export function App() {
   useEffect(() => {
     saveSelectedConnectionId(selectedConnectionId);
   }, [selectedConnectionId]);
-
-  useEffect(() => {
-    saveRequireSqlApproval(requireSqlApproval);
-  }, [requireSqlApproval]);
 
   const refreshConnections = useCallback(async () => {
     try {
@@ -720,7 +711,6 @@ export function App() {
           query: trimmed,
           thread_id: targetConv.threadId,
           connection_id: targetConnectionId,
-          require_sql_approval: requireSqlApproval,
         },
         callbacks,
       ),
@@ -766,9 +756,9 @@ export function App() {
           {
             thread_id: targetConv.threadId,
             connection_id: targetConnectionId,
-            require_sql_approval: requireSqlApproval,
             action: decision.action,
             edited_sql: decision.edited_sql,
+            edited_queries: decision.edited_queries,
             feedback: decision.feedback,
           },
           callbacks,
@@ -914,25 +904,13 @@ export function App() {
               <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => setRequireSqlApproval((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
-                requireSqlApproval
-                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-              }`}
-              title={
-                requireSqlApproval
-                  ? "HITL SQL Approval is ON (click to auto-run SQL)"
-                  : "HITL SQL Approval is OFF (click to require approval before SQL runs)"
-              }
+            <span
+              className="hidden items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-300 lg:inline-flex"
+              title="All SQL queries require human approval before execution"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">
-                {requireSqlApproval ? "Approve SQL: ON" : "Approve SQL: OFF"}
-              </span>
-            </button>
+              <span>SQL Approval</span>
+            </span>
 
             <button
               type="button"

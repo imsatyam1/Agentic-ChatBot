@@ -34,6 +34,7 @@ import type {
 export interface ResumeDecisionInput {
   action: ResumeDecisionAction;
   edited_sql?: string;
+  edited_queries?: Record<string, string>;
   feedback?: string;
 }
 
@@ -199,10 +200,42 @@ function SqlApprovalCard({
   disabled: boolean;
   onDecision: (decision: ResumeDecisionInput) => void;
 }) {
-  const originalSql = interrupt.tool_calls[0]?.sql ?? "";
-  const [editedSql, setEditedSql] = useState(originalSql);
+  const [editedMap, setEditedMap] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    for (const tc of interrupt.tool_calls) {
+      initial[tc.id] = tc.sql;
+    }
+    return initial;
+  });
   const [feedback, setFeedback] = useState("");
-  const isEdited = editedSql.trim() !== originalSql.trim();
+
+  const isMulti = interrupt.tool_calls.length > 1;
+  const isEdited = interrupt.tool_calls.some(
+    (tc) => (editedMap[tc.id] ?? "").trim() !== tc.sql.trim(),
+  );
+  const allNonEmpty = interrupt.tool_calls.every(
+    (tc) => (editedMap[tc.id] ?? "").trim().length > 0,
+  );
+
+  const handleConfirm = () => {
+    if (!isEdited) {
+      onDecision({ action: "approve" });
+      return;
+    }
+    if (isMulti) {
+      const cleaned: Record<string, string> = {};
+      for (const tc of interrupt.tool_calls) {
+        cleaned[tc.id] = (editedMap[tc.id] ?? tc.sql).trim();
+      }
+      onDecision({ action: "edit", edited_queries: cleaned });
+      return;
+    }
+    const onlyId = interrupt.tool_calls[0]?.id;
+    onDecision({
+      action: "edit",
+      edited_sql: (onlyId ? editedMap[onlyId] : "")?.trim() ?? "",
+    });
+  };
 
   return (
     <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 shadow-xs space-y-3">
@@ -211,7 +244,9 @@ function SqlApprovalCard({
           <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
           <div>
             <p className="text-xs font-semibold text-[var(--text-primary)]">
-              SQL Execution Approval Required
+              {isMulti
+                ? `SQL Approval Required (${interrupt.tool_calls.length} Report Queries)`
+                : "SQL Execution Approval Required"}
             </p>
             <p className="text-[11px] text-[var(--text-secondary)]">
               Review or edit the generated read-only SQL before running it on your database.
@@ -220,20 +255,31 @@ function SqlApprovalCard({
         </div>
       </div>
 
-      <textarea
-        value={editedSql}
-        onChange={(e) => setEditedSql(e.target.value)}
-        rows={Math.min(8, Math.max(3, editedSql.split("\n").length))}
-        disabled={disabled}
-        aria-label="Review SQL query"
-        className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--code-bg)] p-3 font-mono text-xs leading-relaxed text-[var(--code-text)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-60"
-      />
-
-      {interrupt.tool_calls.length > 1 && (
-        <p className="text-[11px] text-[var(--text-muted)]">
-          +{interrupt.tool_calls.length - 1} additional SQL call(s) in this batch.
-        </p>
-      )}
+      <div className="space-y-2.5">
+        {interrupt.tool_calls.map((tc, idx) => {
+          const val = editedMap[tc.id] ?? "";
+          return (
+            <div key={tc.id || idx} className="space-y-1">
+              {(tc.purpose || isMulti) && (
+                <p className="text-[11px] font-medium text-[var(--text-secondary)]">
+                  Query {idx + 1}
+                  {tc.purpose ? `: ${tc.purpose}` : ""}
+                </p>
+              )}
+              <textarea
+                value={val}
+                onChange={(e) =>
+                  setEditedMap((prev) => ({ ...prev, [tc.id]: e.target.value }))
+                }
+                rows={Math.min(7, Math.max(3, val.split("\n").length))}
+                disabled={disabled}
+                aria-label={`Review SQL query ${idx + 1}`}
+                className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--code-bg)] p-3 font-mono text-xs leading-relaxed text-[var(--code-text)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-60"
+              />
+            </div>
+          );
+        })}
+      </div>
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <input
@@ -263,12 +309,8 @@ function SqlApprovalCard({
 
           <button
             type="button"
-            disabled={disabled || !editedSql.trim()}
-            onClick={() =>
-              isEdited
-                ? onDecision({ action: "edit", edited_sql: editedSql.trim() })
-                : onDecision({ action: "approve" })
-            }
+            disabled={disabled || !allNonEmpty}
+            onClick={handleConfirm}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5" />

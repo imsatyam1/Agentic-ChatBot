@@ -18,6 +18,7 @@ export interface ToolExecutionStep {
 export interface SqlApprovalToolCall {
   id: string;
   sql: string;
+  purpose?: string;
 }
 
 export interface PendingInterrupt {
@@ -80,7 +81,6 @@ export interface ChatRequestPayload {
   query: string;
   thread_id: string;
   connection_id: string;
-  require_sql_approval: boolean;
 }
 
 export type ResumeDecisionAction = "approve" | "edit" | "reject";
@@ -88,9 +88,9 @@ export type ResumeDecisionAction = "approve" | "edit" | "reject";
 export interface ResumeChatPayload {
   thread_id: string;
   connection_id: string;
-  require_sql_approval: boolean;
   action: ResumeDecisionAction;
   edited_sql?: string;
+  edited_queries?: Record<string, string>;
   feedback?: string;
 }
 

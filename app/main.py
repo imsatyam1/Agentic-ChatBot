@@ -15,7 +15,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.agent.graph import create_graph
-from app.agent.tools import LOCAL_ANALYSIS_TOOLS, wrap_mcp_sql_tools
+from app.agent.tools import wrap_mcp_sql_tools
 from app.api.routes import chat, connections, health, reports
 from app.database.seed_sample import ensure_sample_database
 from app.exceptions.base import AppException
@@ -52,10 +52,9 @@ async def lifespan(app: FastAPI):
         async with mcp_client.session("sql_analytics") as mcp_session:
             raw_mcp_tools = await load_mcp_tools(mcp_session)
             bound_sql_tools = wrap_mcp_sql_tools(raw_mcp_tools)
-            all_tools = [*bound_sql_tools, *LOCAL_ANALYSIS_TOOLS]
 
             app.state.mcp_client = mcp_client
-            app.state.chatbot = create_graph(checkpointer, all_tools)
+            app.state.chatbot = create_graph(checkpointer, bound_sql_tools)
 
             yield
 
