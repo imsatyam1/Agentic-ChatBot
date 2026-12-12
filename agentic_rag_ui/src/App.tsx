@@ -1,32 +1,57 @@
-import { Loader2, PanelLeft, Plus, WifiOff } from "lucide-react";
+import {
+  Database,
+  Loader2,
+  PanelLeft,
+  Plus,
+  ShieldCheck,
+  Table2,
+  WifiOff,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatInput } from "@/components/ChatInput";
+import { ConnectionsModal } from "@/components/ConnectionsModal";
 import { EmptyState } from "@/components/EmptyState";
-import { MessageBubble } from "@/components/MessageBubble";
+import {
+  MessageBubble,
+  type ResumeDecisionInput,
+} from "@/components/MessageBubble";
+import { SchemaDrawer } from "@/components/SchemaDrawer";
 import { SettingsModal } from "@/components/SettingsModal";
 import { Sidebar } from "@/components/Sidebar";
 import {
   ChatApiError,
   checkHealth,
   fetchChatHistory,
+  fetchConnections,
+  resumeChatStream,
   streamChatMessage,
 } from "@/services/api";
 import type {
   BackendStatus,
+  ChartSpec,
   ChatMessage,
   Conversation,
+  DatabaseConnectionItem,
+  PendingInterrupt,
+  ReportAttachment,
   ThemeMode,
+  ToolExecutionStep,
 } from "@/types/chat";
 import {
   createEmptyConversation,
+  DEFAULT_CONNECTION_ID,
   deriveConversationTitle,
   generateId,
   loadActiveConversationId,
   loadConversations,
+  loadRequireSqlApproval,
+  loadSelectedConnectionId,
   loadSidebarOpen,
   loadTheme,
   saveActiveConversationId,
   saveConversations,
+  saveRequireSqlApproval,
+  saveSelectedConnectionId,
   saveSidebarOpen,
   saveTheme,
 } from "@/utils/storage";
@@ -36,8 +61,9 @@ function initializeState(): {
   activeId: string;
 } {
   const loaded = loadConversations();
+  const defaultConn = loadSelectedConnectionId();
   if (loaded.length === 0) {
-    const initial = createEmptyConversation();
+    const initial = createEmptyConversation(defaultConn);
     return { conversations: [initial], activeId: initial.id };
   }
   const savedActive = loadActiveConversationId();
@@ -58,11 +84,31 @@ export function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSidebarOpen);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [connectionsModalOpen, setConnectionsModalOpen] = useState(false);
+  const [schemaDrawerOpen, setSchemaDrawerOpen] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
   const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
-  const [backendServiceName, setBackendServiceName] = useState("Agentic RAG");
+  const [backendServiceName, setBackendServiceName] = useState(
+    "Data Analytics Agent",
+  );
   const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [connections, setConnections] = useState<DatabaseConnectionItem[]>([
+    {
+      id: DEFAULT_CONNECTION_ID,
+      name: "Sample Business DB (SQLite)",
+      db_type: "sqlite",
+      host_label: "analytics_sample.db",
+      is_builtin: true,
+      created_at: "builtin",
+    },
+  ]);
+  const [selectedConnectionId, setSelectedConnectionId] = useState<string>(
+    loadSelectedConnectionId,
+  );
+  const [requireSqlApproval, setRequireSqlApproval] = useState<boolean>(
+    loadRequireSqlApproval,
+  );
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeStreamConvIdRef = useRef<string | null>(null);
@@ -72,7 +118,14 @@ export function App() {
   const activeConversation =
     conversations.find((c) => c.id === activeId) ?? conversations[0];
 
-  // Persist conversations & active thread ID
+  const effectiveConnectionId =
+    activeConversation?.connectionId || selectedConnectionId || DEFAULT_CONNECTION_ID;
+
+  const activeConnectionObj = connections.find(
+    (c) => c.id === effectiveConnectionId,
+  );
+
+  // Persist conversations, active thread ID, theme, sidebar, and selected DB
   useEffect(() => {
     saveConversations(conversations);
   }, [conversations]);
@@ -83,7 +136,6 @@ export function App() {
     }
   }, [activeConversation]);
 
-  // Apply theme to <html>
   useEffect(() => {
     const root = document.documentElement;
     if (theme === "dark") {
@@ -98,7 +150,25 @@ export function App() {
     saveSidebarOpen(sidebarOpen);
   }, [sidebarOpen]);
 
-  // Check backend health
+  useEffect(() => {
+    saveSelectedConnectionId(selectedConnectionId);
+  }, [selectedConnectionId]);
+
+  useEffect(() => {
+    saveRequireSqlApproval(requireSqlApproval);
+  }, [requireSqlApproval]);
+
+  const refreshConnections = useCallback(async () => {
+    try {
+      const list = await fetchConnections();
+      if (list.length > 0) {
+        setConnections(list);
+      }
+    } catch {
+      // Keep fallback connection list if backend is offline
+    }
+  }, []);
+
   const refreshHealth = useCallback(async () => {
     setBackendStatus("checking");
     try {
@@ -107,10 +177,13 @@ export function App() {
       if (res.service) {
         setBackendServiceName(res.service);
       }
+      if (res.status === "healthy") {
+        void refreshConnections();
+      }
     } catch {
       setBackendStatus("offline");
     }
-  }, []);
+  }, [refreshConnections]);
 
   useEffect(() => {
     let active = true;
@@ -121,6 +194,9 @@ export function App() {
         setBackendStatus(res.status === "healthy" ? "online" : "offline");
         if (res.service) {
           setBackendServiceName(res.service);
+        }
+        if (res.status === "healthy") {
+          void refreshConnections();
         }
       } catch {
         if (!active) return;
@@ -137,9 +213,8 @@ export function App() {
       active = false;
       window.clearInterval(interval);
     };
-  }, []);
+  }, [refreshConnections]);
 
-  // Auto-scroll to latest message
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({
       behavior: isGenerating ? "auto" : "smooth",
@@ -161,7 +236,10 @@ export function App() {
 
       try {
         const history = await fetchChatHistory(threadId, controller.signal);
-        if (controller.signal.aborted || activeStreamConvIdRef.current === convId) {
+        if (
+          controller.signal.aborted ||
+          activeStreamConvIdRef.current === convId
+        ) {
           return;
         }
 
@@ -185,16 +263,20 @@ export function App() {
                     role: item.role,
                     content: item.content,
                     timestamp: existing?.timestamp ?? conv.updatedAt,
-                    status: "sent",
+                    status: item.status ?? "sent",
                     stopped: existing?.stopped,
                     latencyMs: existing?.latencyMs,
+                    toolSteps: item.toolSteps ?? existing?.toolSteps,
+                    charts: item.charts ?? existing?.charts,
+                    reports: item.reports ?? existing?.reports,
+                    pendingInterrupt: item.pendingInterrupt,
                   };
                 },
               );
 
               const firstUserMsg = mergedMessages.find((m) => m.role === "user");
               const nextTitle =
-                conv.title === "New Chat" && firstUserMsg
+                conv.title === "New Analysis" && firstUserMsg
                   ? deriveConversationTitle(firstUserMsg.content)
                   : conv.title;
 
@@ -225,7 +307,7 @@ export function App() {
     [],
   );
 
-  // Sync active thread from backend on initial load if it already has messages
+  // Sync active thread from backend on initial mount if it already has messages
   useEffect(() => {
     const initialConv = initial.conversations.find(
       (c) => c.id === initial.activeId,
@@ -264,9 +346,13 @@ export function App() {
                   role: item.role,
                   content: item.content,
                   timestamp: existing?.timestamp ?? conv.updatedAt,
-                  status: "sent",
+                  status: item.status ?? "sent",
                   stopped: existing?.stopped,
                   latencyMs: existing?.latencyMs,
+                  toolSteps: item.toolSteps ?? existing?.toolSteps,
+                  charts: item.charts ?? existing?.charts,
+                  reports: item.reports ?? existing?.reports,
+                  pendingInterrupt: item.pendingInterrupt,
                 };
               },
             );
@@ -274,7 +360,7 @@ export function App() {
           }),
         );
       } catch {
-        // Keep locally cached history if backend is offline on initial mount
+        // Keep locally cached history if backend is offline on mount
       }
     })();
 
@@ -289,10 +375,27 @@ export function App() {
       setHistoryError(null);
       const selected = conversations.find((c) => c.id === id);
       if (selected) {
+        if (selected.connectionId) {
+          setSelectedConnectionId(selected.connectionId);
+        }
         void syncThreadHistory(selected.id, selected.threadId);
       }
     },
     [conversations, syncThreadHistory],
+  );
+
+  const handleSelectConnection = useCallback(
+    (connectionId: string) => {
+      setSelectedConnectionId(connectionId);
+      if (activeConversation) {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === activeConversation.id ? { ...c, connectionId } : c,
+          ),
+        );
+      }
+    },
+    [activeConversation],
   );
 
   const handleNewConversation = useCallback(() => {
@@ -303,15 +406,16 @@ export function App() {
     historyAbortRef.current?.abort();
     setLoadingHistoryId(null);
     setHistoryError(null);
+
     const existingEmpty = conversations.find((c) => c.messages.length === 0);
     if (existingEmpty) {
       setActiveId(existingEmpty.id);
       return;
     }
-    const fresh = createEmptyConversation();
+    const fresh = createEmptyConversation(selectedConnectionId);
     setConversations((prev) => [fresh, ...prev]);
     setActiveId(fresh.id);
-  }, [conversations, isGenerating]);
+  }, [conversations, isGenerating, selectedConnectionId]);
 
   // Global shortcut: Ctrl/Cmd + K for New Chat
   useEffect(() => {
@@ -346,7 +450,7 @@ export function App() {
     setConversations((prev) => {
       const remaining = prev.filter((c) => c.id !== id);
       if (remaining.length === 0) {
-        const fresh = createEmptyConversation();
+        const fresh = createEmptyConversation(selectedConnectionId);
         setActiveId(fresh.id);
         return [fresh];
       }
@@ -365,15 +469,15 @@ export function App() {
     historyAbortRef.current?.abort();
     setLoadingHistoryId(null);
     setHistoryError(null);
-    const fresh = createEmptyConversation();
+    const fresh = createEmptyConversation(selectedConnectionId);
     setConversations([fresh]);
     setActiveId(fresh.id);
   };
 
-  const updateAssistantPlaceholder = (
+  const updateAssistantMessage = (
     convId: string,
     assistantId: string,
-    patch: Partial<ChatMessage>,
+    updater: (msg: ChatMessage) => ChatMessage,
   ) => {
     setConversations((prev) =>
       prev.map((conv) => {
@@ -382,11 +486,166 @@ export function App() {
           ...conv,
           updatedAt: new Date().toISOString(),
           messages: conv.messages.map((msg) =>
-            msg.id === assistantId ? { ...msg, ...patch } : msg,
+            msg.id === assistantId ? updater(msg) : msg,
           ),
         };
       }),
     );
+  };
+
+  const runSseStream = async (
+    targetConv: Conversation,
+    assistantMsgId: string,
+    starterContent: string,
+    streamFn: (
+      callbacks: Parameters<typeof streamChatMessage>[1],
+    ) => ReturnType<typeof streamChatMessage>,
+  ) => {
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    activeStreamConvIdRef.current = targetConv.id;
+    setIsGenerating(true);
+
+    let streamedContent = starterContent;
+    let interrupted = false;
+
+    try {
+      const response = await streamFn({
+        signal: controller.signal,
+        onToolStart: (step: ToolExecutionStep) => {
+          updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => {
+            const existing = msg.toolSteps ?? [];
+            const already = existing.some((s) => s.id === step.id && step.id);
+            const nextSteps = already
+              ? existing.map((s) => (s.id === step.id ? { ...s, ...step } : s))
+              : [...existing, step];
+            return { ...msg, toolSteps: nextSteps };
+          });
+        },
+        onToolEnd: (step: ToolExecutionStep) => {
+          updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => {
+            const existing = msg.toolSteps ?? [];
+            const found = existing.some((s) => s.id === step.id && step.id);
+            const nextSteps = found
+              ? existing.map((s) => (s.id === step.id ? { ...s, ...step } : s))
+              : [...existing, step];
+            return { ...msg, toolSteps: nextSteps };
+          });
+        },
+        onChart: (chart: ChartSpec) => {
+          updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => {
+            const existing = msg.charts ?? [];
+            if (existing.some((c) => c.id === chart.id)) return msg;
+            return { ...msg, charts: [...existing, chart] };
+          });
+        },
+        onReportReady: (report: ReportAttachment) => {
+          updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => {
+            const existing = msg.reports ?? [];
+            if (existing.some((r) => r.report_id === report.report_id)) {
+              return msg;
+            }
+            return { ...msg, reports: [...existing, report] };
+          });
+        },
+        onInterrupt: (intr: PendingInterrupt) => {
+          interrupted = true;
+          updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => {
+            const sqlIds = new Set(intr.tool_calls.map((t) => t.id));
+            const nextSteps = (msg.toolSteps ?? []).map((step) => {
+              if (sqlIds.has(step.id) || (step.name === "execute_readonly_sql" && step.status === "running")) {
+                const matched = intr.tool_calls.find((t) => t.id === step.id) ?? intr.tool_calls[0];
+                return {
+                  ...step,
+                  args: matched ? { sql: matched.sql } : step.args,
+                  summary: "Awaiting your SQL approval",
+                };
+              }
+              return step;
+            });
+            return {
+              ...msg,
+              status: "awaiting_approval",
+              pendingInterrupt: intr,
+              toolSteps: nextSteps,
+            };
+          });
+        },
+        onChunk: (_chunk, accumulated) => {
+          streamedContent = starterContent
+            ? `${starterContent}${accumulated}`
+            : accumulated;
+          updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => ({
+            ...msg,
+            content: streamedContent,
+            status: "streaming",
+            stopped: false,
+            errorMessage: undefined,
+            pendingInterrupt: undefined,
+          }));
+        },
+      });
+
+      setBackendStatus("online");
+
+      if (!interrupted) {
+        updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => ({
+          ...msg,
+          content: starterContent
+            ? `${starterContent}${response.answer}`
+            : response.answer,
+          status: "sent",
+          stopped: false,
+          pendingInterrupt: undefined,
+          timestamp: new Date().toISOString(),
+          latencyMs: response.latencyMs,
+        }));
+      }
+    } catch (error) {
+      if (error instanceof ChatApiError && error.isCanceled) {
+        if (streamedContent.length > 0) {
+          updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => ({
+            ...msg,
+            content: streamedContent,
+            status: "sent",
+            stopped: true,
+            pendingInterrupt: undefined,
+            timestamp: new Date().toISOString(),
+          }));
+        } else {
+          updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => ({
+            ...msg,
+            status: "error",
+            pendingInterrupt: undefined,
+            errorMessage: "Generation was stopped.",
+          }));
+        }
+      } else if (error instanceof ChatApiError) {
+        if (error.code === "NETWORK_ERROR") {
+          setBackendStatus("offline");
+        }
+        updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => ({
+          ...msg,
+          content: streamedContent,
+          status: "error",
+          pendingInterrupt: undefined,
+          errorMessage: error.message,
+          requestId: error.requestId ?? undefined,
+        }));
+      } else {
+        updateAssistantMessage(targetConv.id, assistantMsgId, (msg) => ({
+          ...msg,
+          content: streamedContent,
+          status: "error",
+          pendingInterrupt: undefined,
+          errorMessage: "An unexpected error occurred.",
+        }));
+      }
+    } finally {
+      abortControllerRef.current = null;
+      activeStreamConvIdRef.current = null;
+      setIsGenerating(false);
+    }
   };
 
   const executeQuery = async (
@@ -397,6 +656,8 @@ export function App() {
     const trimmed = queryText.trim();
     if (!trimmed || isGenerating) return;
 
+    const targetConnectionId =
+      targetConv.connectionId || selectedConnectionId || DEFAULT_CONNECTION_ID;
     const nowIso = new Date().toISOString();
     const assistantMsgId = options?.replaceAssistantId ?? generateId();
     const pendingAssistantMsg: ChatMessage = {
@@ -405,6 +666,9 @@ export function App() {
       content: "",
       timestamp: nowIso,
       status: "pending",
+      toolSteps: [],
+      charts: [],
+      reports: [],
     };
 
     if (options?.replaceAssistantId) {
@@ -413,6 +677,7 @@ export function App() {
           conv.id === targetConv.id
             ? {
                 ...conv,
+                connectionId: targetConnectionId,
                 updatedAt: nowIso,
                 messages: conv.messages.map((msg) =>
                   msg.id === assistantMsgId ? pendingAssistantMsg : msg,
@@ -437,6 +702,7 @@ export function App() {
           conv.id === targetConv.id
             ? {
                 ...conv,
+                connectionId: targetConnectionId,
                 title: isFirstMessage
                   ? deriveConversationTitle(trimmed)
                   : conv.title,
@@ -448,79 +714,66 @@ export function App() {
       );
     }
 
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    activeStreamConvIdRef.current = targetConv.id;
-    setIsGenerating(true);
-
-    let streamedContent = "";
-
-    try {
-      const response = await streamChatMessage(
+    await runSseStream(targetConv, assistantMsgId, "", (callbacks) =>
+      streamChatMessage(
         {
           query: trimmed,
           thread_id: targetConv.threadId,
+          connection_id: targetConnectionId,
+          require_sql_approval: requireSqlApproval,
         },
-        {
-          signal: controller.signal,
-          onChunk: (_chunk, accumulated) => {
-            streamedContent = accumulated;
-            updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
-              content: accumulated,
-              status: "streaming",
-              stopped: false,
-              errorMessage: undefined,
-            });
+        callbacks,
+      ),
+    );
+  };
+
+  const handleResumeInterrupt = async (
+    targetConv: Conversation,
+    assistantMsg: ChatMessage,
+    decision: ResumeDecisionInput,
+  ) => {
+    if (isGenerating) return;
+    const targetConnectionId =
+      targetConv.connectionId || selectedConnectionId || DEFAULT_CONNECTION_ID;
+
+    updateAssistantMessage(targetConv.id, assistantMsg.id, (msg) => ({
+      ...msg,
+      status: "pending",
+      pendingInterrupt: undefined,
+      toolSteps: (msg.toolSteps ?? []).map((step) =>
+        step.name === "execute_readonly_sql" && step.status === "running"
+          ? {
+              ...step,
+              args:
+                decision.action === "edit" && decision.edited_sql
+                  ? { sql: decision.edited_sql }
+                  : step.args,
+              summary:
+                decision.action === "reject"
+                  ? "Rejected — revising query..."
+                  : "Executing approved SQL...",
+            }
+          : step,
+      ),
+    }));
+
+    await runSseStream(
+      targetConv,
+      assistantMsg.id,
+      assistantMsg.content,
+      (callbacks) =>
+        resumeChatStream(
+          {
+            thread_id: targetConv.threadId,
+            connection_id: targetConnectionId,
+            require_sql_approval: requireSqlApproval,
+            action: decision.action,
+            edited_sql: decision.edited_sql,
+            feedback: decision.feedback,
           },
-        },
-      );
-
-      setBackendStatus("online");
-
-      updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
-        content: response.answer,
-        status: "sent",
-        stopped: false,
-        timestamp: new Date().toISOString(),
-        latencyMs: response.latencyMs,
-      });
-    } catch (error) {
-      if (error instanceof ChatApiError && error.isCanceled) {
-        if (streamedContent.length > 0) {
-          updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
-            content: streamedContent,
-            status: "sent",
-            stopped: true,
-            timestamp: new Date().toISOString(),
-          });
-        } else {
-          updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
-            status: "error",
-            errorMessage: "Generation was stopped.",
-          });
-        }
-      } else if (error instanceof ChatApiError) {
-        if (error.code === "NETWORK_ERROR") {
-          setBackendStatus("offline");
-        }
-        updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
-          content: streamedContent,
-          status: "error",
-          errorMessage: error.message,
-          requestId: error.requestId ?? undefined,
-        });
-      } else {
-        updateAssistantPlaceholder(targetConv.id, assistantMsgId, {
-          content: streamedContent,
-          status: "error",
-          errorMessage: "An unexpected error occurred.",
-        });
-      }
-    } finally {
-      abortControllerRef.current = null;
-      activeStreamConvIdRef.current = null;
-      setIsGenerating(false);
-    }
+          callbacks,
+        ),
+    );
   };
 
   const handleSend = () => {
@@ -535,6 +788,14 @@ export function App() {
     void executeQuery(activeConversation, prompt);
   };
 
+  const handleAskAboutTable = (tableName: string) => {
+    if (!activeConversation) return;
+    void executeQuery(
+      activeConversation,
+      `Analyze the '${tableName}' table: summarize key metrics, show top records or trends with a chart, and list its columns.`,
+    );
+  };
+
   const handleStop = () => {
     abortControllerRef.current?.abort();
   };
@@ -545,7 +806,6 @@ export function App() {
     const targetMsg = msgs[assistantMsgIndex];
     if (!targetMsg || targetMsg.role !== "assistant") return;
 
-    // Find preceding user message
     let userQuery = "";
     for (let i = assistantMsgIndex - 1; i >= 0; i--) {
       if (msgs[i].role === "user") {
@@ -592,12 +852,12 @@ export function App() {
       {/* Main chat area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Header */}
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 px-4 backdrop-blur-sm">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 px-4 backdrop-blur-sm">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setSidebarOpen((prev) => !prev)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               aria-label="Toggle sidebar"
               title="Toggle sidebar"
             >
@@ -606,7 +866,7 @@ export function App() {
 
             <div className="min-w-0">
               <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                {activeConversation?.title ?? "New Chat"}
+                {activeConversation?.title ?? "New Analysis"}
               </h2>
               <p className="truncate font-mono text-[11px] text-[var(--text-muted)]">
                 {activeConversation?.threadId}
@@ -615,6 +875,75 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Database connection selector */}
+            <div className="hidden items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 py-1 sm:flex">
+              <Database className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              <select
+                value={effectiveConnectionId}
+                onChange={(e) => handleSelectConnection(e.target.value)}
+                aria-label="Active database connection"
+                className="max-w-[180px] bg-transparent text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+              >
+                {connections.map((conn) => (
+                  <option
+                    key={conn.id}
+                    value={conn.id}
+                    className="bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                  >
+                    {conn.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setConnectionsModalOpen(true)}
+                className="ml-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+                title="Add or manage database connections"
+              >
+                Manage
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setConnectionsModalOpen(true)}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] sm:hidden"
+              title="Manage database connections"
+              aria-label="Manage database connections"
+            >
+              <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRequireSqlApproval((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+                requireSqlApproval
+                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              }`}
+              title={
+                requireSqlApproval
+                  ? "HITL SQL Approval is ON (click to auto-run SQL)"
+                  : "HITL SQL Approval is OFF (click to require approval before SQL runs)"
+              }
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">
+                {requireSqlApproval ? "Approve SQL: ON" : "Approve SQL: OFF"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSchemaDrawerOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+              title="Browse database schema"
+            >
+              <Table2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span className="hidden md:inline">Schema</span>
+            </button>
+
             {backendStatus === "offline" && (
               <button
                 type="button"
@@ -623,7 +952,7 @@ export function App() {
                 title="Backend is offline. Click to check settings."
               >
                 <WifiOff className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Backend Offline</span>
+                <span className="hidden lg:inline">Offline</span>
               </button>
             )}
 
@@ -631,10 +960,10 @@ export function App() {
               type="button"
               onClick={handleNewConversation}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-              title="New Chat (Ctrl+K)"
+              title="New Analysis (Ctrl+K)"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">New Chat</span>
+              <span className="hidden sm:inline">New</span>
             </button>
           </div>
         </header>
@@ -670,7 +999,10 @@ export function App() {
               <span>Loading conversation history...</span>
             </div>
           ) : messages.length === 0 ? (
-            <EmptyState onSelectPrompt={handlePromptSelect} />
+            <EmptyState
+              onSelectPrompt={handlePromptSelect}
+              activeConnectionName={activeConnectionObj?.name}
+            />
           ) : (
             <div className="mx-auto w-full max-w-3xl space-y-2 px-3 py-6 sm:px-6">
               {loadingHistoryId === activeConversation?.id && (
@@ -688,6 +1020,16 @@ export function App() {
                   onRetry={
                     msg.role === "assistant"
                       ? () => handleRetryAtMessage(idx)
+                      : undefined
+                  }
+                  onResumeInterrupt={
+                    msg.role === "assistant" && activeConversation
+                      ? (decision) =>
+                          void handleResumeInterrupt(
+                            activeConversation,
+                            msg,
+                            decision,
+                          )
                       : undefined
                   }
                 />
@@ -708,7 +1050,11 @@ export function App() {
               isGenerating={isGenerating}
             />
             <p className="mt-2 text-center text-[11px] text-[var(--text-muted)]">
-              Connected to <span className="font-mono">/api/v1/chat/</span> ·{" "}
+              Connected to{" "}
+              <span className="font-medium text-[var(--text-secondary)]">
+                {activeConnectionObj?.name ?? effectiveConnectionId}
+              </span>{" "}
+              (read-only MCP) ·{" "}
               <kbd className="rounded border border-[var(--border-subtle)] px-1 py-0.5 font-mono text-[10px]">
                 Ctrl/⌘ K
               </kbd>{" "}
@@ -724,6 +1070,22 @@ export function App() {
         onApiUrlSaved={() => void refreshHealth()}
         onClearAllConversations={handleClearAllConversations}
         conversationCount={conversations.length}
+      />
+
+      <ConnectionsModal
+        isOpen={connectionsModalOpen}
+        onClose={() => setConnectionsModalOpen(false)}
+        connections={connections}
+        activeConnectionId={effectiveConnectionId}
+        onSelectConnection={handleSelectConnection}
+        onConnectionsChanged={refreshConnections}
+      />
+
+      <SchemaDrawer
+        isOpen={schemaDrawerOpen}
+        onClose={() => setSchemaDrawerOpen(false)}
+        connectionId={effectiveConnectionId}
+        onAskAboutTable={handleAskAboutTable}
       />
     </div>
   );

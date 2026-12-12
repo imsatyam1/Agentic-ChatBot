@@ -1,0 +1,90 @@
+# MCP Toolbox config. Replace table, column and collection names with yours.
+# ---------- Connections ----------
+kind: source
+name: pg
+type: postgres
+host: ${PG_HOST}
+port: 5432
+database: ${PG_DB}
+user: ${PG_USER}
+password: ${PG_PASSWORD}
+---
+kind: source
+name: mysql 
+type: mysql
+host: ${MYSQL_HOST}
+port: 3306
+database: ${MYSQL_DB}
+user: ${MYSQL_USER}
+password: ${MYSQL_PASSWORD}
+---
+kind: source
+name: mssql
+type: mssql
+host: ${MSSQL_HOST}
+port: 1433
+database: ${MSSQL_DB}
+user: ${MSSQL_USER}
+password: ${MSSQL_PASSWORD}
+---
+kind: source
+name: mongo
+type: mongodb
+uri: ${MONGO_URI}
+---
+# ---------- Tools ----------
+kind: tool
+name: get_customer_by_email
+type: postgres-sql
+source: pg
+description: Get one customer from the CRM (Postgres) by exact email.
+parameters:
+  - name: email
+    type: string
+    description: Customer email address.
+statement: SELECT id, name, email FROM customers WHERE email = $1;
+---
+kind: tool
+name: get_orders_for_customer
+type: mysql-sql
+source: mysql
+description: Get the 20 latest orders (MySQL) for a customer id.
+parameters:
+  - name: customer_id
+    type: integer
+    description: Customer id from get_customer_by_email.
+statement: SELECT id, total, status, created_at FROM orders WHERE customer_id = ? ORDER BY created_at DESC LIMIT 20;
+---
+kind: tool
+name: get_invoices_for_customer
+type: mssql-sql
+source: mssql
+description: Get the 20 latest invoices (SQL Server) for a customer id.
+parameters:
+  - name: customer_id
+    type: integer
+    description: Customer id from get_customer_by_email.
+statement: SELECT TOP 20 id, amount, due_date, paid FROM invoices WHERE customer_id = @p1 ORDER BY due_date DESC;
+---
+kind: tool
+name: get_support_tickets
+type: mongodb-find
+source: mongo
+description: Get support tickets (MongoDB) for a customer email.
+database: support
+collection: tickets
+limit: 20
+filterPayload: |
+  { "email": {{json .email}} }
+filterParams:
+  - name: email
+    type: string
+    description: Customer email address.
+---
+kind: toolset
+name: support_agent
+tools:
+  - get_customer_by_email
+  - get_orders_for_customer
+  - get_invoices_for_customer
+  - get_support_tickets
